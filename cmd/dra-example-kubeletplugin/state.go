@@ -351,14 +351,10 @@ func (s *DeviceState) republishCheckpointedClaims(ctx context.Context) {
 	if timeout <= 0 {
 		timeout = deviceStatusAttemptTimeout
 	}
-	backoff := s.recoveryBackoff
-	if backoff.Duration <= 0 {
-		backoff = wait.Backoff{
-			Duration: deviceStatusBaseDelay,
-			Factor:   2,
-			Cap:      deviceStatusMaxDelay,
-		}
-	}
+	// Steps starts at zero. Step() then returns Duration unchanged and never
+	// applies Factor, so every retry would wait the base delay. The attempt
+	// limit is this loop's, Steps only lets the delay grow up to Cap.
+	backoff := s.claimRecoveryBackoff(attempts)
 
 	rc := draclient.New(s.coreClient)
 	for attempt := 1; attempt <= attempts && len(pending) > 0; attempt++ {
@@ -377,7 +373,17 @@ func (s *DeviceState) republishCheckpointedClaims(ctx context.Context) {
 						"namespace", prepared.Namespace, "name", prepared.Name, "uid", prepared.UID, "found", claim.UID)
 					continue
 				}
-				s.prepareDevices(ctx, claim)
+				enqueued, err := s.enqueueRecoveredStatus(ctx, claim)
+				if err != nil {
+					logger.V(1).Info("Failed to confirm checkpointed claim before device status republish, will retry",
+						"namespace", prepared.Namespace, "name", prepared.Name, "uid", prepared.UID, "err", err, "attempt", attempt)
+					retry = append(retry, prepared)
+					continue
+				}
+				if !enqueued {
+					logger.V(2).Info("Skipping device status republish, claim is no longer prepared",
+						"namespace", prepared.Namespace, "name", prepared.Name, "uid", prepared.UID)
+				}
 			case apierrors.IsNotFound(err) || apierrors.IsGone(err):
 				logger.V(2).Info("Skipping device status republish; ResourceClaim no longer exists",
 					"namespace", prepared.Namespace, "name", prepared.Name, "uid", prepared.UID)
@@ -404,6 +410,43 @@ func (s *DeviceState) republishCheckpointedClaims(ctx context.Context) {
 	if len(pending) > 0 && ctx.Err() == nil {
 		logger.Error(nil, "Giving up on device status republish for checkpointed claims", "claims", len(pending))
 	}
+}
+
+// claimRecoveryBackoff returns the delay sequence for recovery Gets. Steps is
+// set to attempts so Step() grows the delay up to Cap. A zero Steps value
+// makes Step() return Duration forever.
+func (s *DeviceState) claimRecoveryBackoff(attempts int) wait.Backoff {
+	backoff := s.recoveryBackoff
+	if backoff.Duration <= 0 {
+		backoff = wait.Backoff{
+			Duration: deviceStatusBaseDelay,
+			Factor:   2,
+			Cap:      deviceStatusMaxDelay,
+		}
+	}
+	backoff.Steps = attempts
+	return backoff
+}
+
+// enqueueRecoveredStatus publishes device status when the claim is still in
+// the checkpoint. The membership check and the enqueue hold DeviceState's
+// mutex, so Unprepare cannot remove the claim between them. The caller must
+// not hold that mutex, the ResourceClaim GET stays outside it.
+func (s *DeviceState) enqueueRecoveredStatus(ctx context.Context, claim *resourceapi.ResourceClaim) (bool, error) {
+	s.Lock()
+	defer s.Unlock()
+
+	checkpoint, err := readCheckpoint(s.checkpointPath, s.checkpointDecoder)
+	if err != nil {
+		return false, err
+	}
+	if !slices.ContainsFunc(checkpoint.PreparedClaims, func(c checkpointapi.PreparedClaim) bool {
+		return c.UID == claim.UID
+	}) {
+		return false, nil
+	}
+	s.prepareDevices(ctx, claim)
+	return true, nil
 }
 
 // unprepareDevices undoes any side-effects produced by

@@ -571,6 +571,79 @@ func TestRepublishRetriesTransientGet(t *testing.T) {
 	assert.GreaterOrEqual(t, gets, 3)
 }
 
+func TestClaimRecoveryBackoffGrowsUntilCap(t *testing.T) {
+	state := &DeviceState{
+		recoveryBackoff: wait.Backoff{
+			Duration: time.Millisecond,
+			Factor:   2,
+			Cap:      4 * time.Millisecond,
+		},
+	}
+
+	backoff := state.claimRecoveryBackoff(4)
+	assert.Equal(t, time.Millisecond, backoff.Step())
+	assert.Equal(t, 2*time.Millisecond, backoff.Step())
+	assert.Equal(t, 4*time.Millisecond, backoff.Step())
+	assert.Equal(t, 4*time.Millisecond, backoff.Step())
+}
+
+func TestRepublishAfterUnprepareDoesNotEnqueueStatus(t *testing.T) {
+	const (
+		nodeName   = "test-node"
+		driverName = "cpu.example.com"
+	)
+
+	root := t.TempDir()
+	state := newTestCPUDeviceState(t, root, nodeName, driverName)
+	claim := testCPUClaim(driverName, nodeName)
+	published := installRecordingStatusPublisher(t, state)
+
+	_, err := state.Prepare(context.Background(), claim)
+	require.NoError(t, err)
+	require.Eventually(t, func() bool { return len(published.UIDs()) == 1 }, time.Second, time.Millisecond)
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	client := fakeclient.NewClientset(claim)
+	client.PrependReactor("get", "resourceclaims", func(clienttesting.Action) (bool, runtime.Object, error) {
+		close(entered)
+		<-release
+		return false, nil, nil
+	})
+	state.coreClient = client
+	state.recoveryAttempts = 1
+
+	done := make(chan struct{})
+	go func() {
+		state.republishCheckpointedClaims(context.Background())
+		close(done)
+	}()
+	t.Cleanup(func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+		<-done
+	})
+
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("recovery did not start the ResourceClaim get")
+	}
+
+	require.NoError(t, state.Unprepare(claim.UID))
+	close(release)
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("recovery did not return after the get")
+	}
+	require.Never(t, func() bool { return len(published.UIDs()) > 1 }, 50*time.Millisecond, 5*time.Millisecond)
+}
+
 func TestStatusRecoveryDoesNotBlockStartup(t *testing.T) {
 	const (
 		nodeName   = "test-node"
