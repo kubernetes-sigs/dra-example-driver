@@ -67,3 +67,51 @@ func TestStartServerServesMetrics(t *testing.T) {
 	require.Contains(t, string(body), "dra_example_driver_prepare_claims_total")
 	require.Contains(t, string(body), "dra_example_driver_unprepare_claims_total")
 }
+
+// TestStartServerIgnoresDeleteReset checks that a DELETE on /metrics does not
+// reset the registry. It deliberately does not call t.Parallel so that it runs
+// before the parallel tests that assert exact counter values.
+func TestStartServerIgnoresDeleteReset(t *testing.T) {
+	ctx := context.Background()
+	server, err := StartServer(ctx, 0)
+	require.NoError(t, err)
+	require.NotNil(t, server)
+
+	t.Cleanup(func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		require.NoError(t, server.Stop(shutdownCtx))
+	})
+
+	url := "http://" + server.Addr() + "/metrics"
+	before := counterValue(t, "dra_example_driver_prepare_claims_total", map[string]string{"result": "success"})
+
+	req, err := http.NewRequest(http.MethodDelete, url, nil)
+	require.NoError(t, err)
+	var resp *http.Response
+	require.Eventually(t, func() bool {
+		var err error
+		resp, err = http.DefaultClient.Do(req)
+		return err == nil
+	}, 5*time.Second, 50*time.Millisecond)
+	body, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	require.NoError(t, err)
+	require.NotContains(t, string(body), "metrics reset")
+
+	// The zero-valued series created at init time must survive the request.
+	for _, name := range []string{"dra_example_driver_prepare_claims_total", "dra_example_driver_unprepare_claims_total"} {
+		for _, result := range []string{resultSuccess, resultError} {
+			counterValue(t, name, map[string]string{"result": result})
+		}
+	}
+	require.Equal(t, before, counterValue(t, "dra_example_driver_prepare_claims_total", map[string]string{"result": "success"}))
+
+	resp, err = http.Get(url)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	body, err = io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	require.Contains(t, string(body), `dra_example_driver_prepare_claims_total{result="success"}`)
+}
