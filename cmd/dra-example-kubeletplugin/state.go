@@ -235,7 +235,6 @@ func (s *DeviceState) Unprepare(claimUID types.UID) error {
 		return fmt.Errorf("unprepare failed: %v", err)
 	}
 	s.removeClaimFromCheckpoint(checkpoint, claimUID)
-	s.releasePreparedDevices(claimUID)
 
 	err = s.cdi.DeleteClaimSpecFile(string(claimUID))
 	if err != nil {
@@ -245,6 +244,11 @@ func (s *DeviceState) Unprepare(claimUID types.UID) error {
 	if err := writeCheckpoint(s.checkpointPath, s.checkpointEncoder, checkpoint); err != nil {
 		return fmt.Errorf("unable to sync to checkpoint: %v", err)
 	}
+
+	// Release the device hold only once Unprepare can no longer fail. If either
+	// step above fails, the claim is still in the checkpoint and the kubelet
+	// will retry, so the device must stay held until then.
+	s.releasePreparedDevices(claimUID)
 
 	return nil
 }

@@ -709,3 +709,43 @@ func TestMergeDeviceStatusDistinguishesShareID(t *testing.T) {
 	assert.Len(t, merged[0].Conditions, 1)
 	assert.Equal(t, &shareB, merged[1].ShareID)
 }
+
+func TestUnprepareFailureKeepsDeviceHeld(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("read-only directories do not stop root")
+	}
+	const (
+		nodeName   = "test-node"
+		driverName = "cpu.example.com"
+	)
+	for name, lockedDir := range map[string]func(root string) string{
+		"CDI spec delete fails":  func(root string) string { return root },
+		"checkpoint write fails": func(root string) string { return filepath.Join(root, driverName) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			state := newTestCPUDeviceState(t, root, nodeName, driverName)
+			makeExclusive(state, "numa-0")
+
+			claimA := testCPUClaim(driverName, nodeName)
+			claimA.UID, claimA.Name = "claim-a-uid", "claim-a"
+			_, err := state.Prepare(context.Background(), claimA)
+			require.NoError(t, err)
+
+			dir := lockedDir(root)
+			require.NoError(t, os.Chmod(dir, 0500))
+			err = state.Unprepare(claimA.UID)
+			require.NoError(t, os.Chmod(dir, 0750))
+			require.Error(t, err)
+
+			claimB := testCPUClaim(driverName, nodeName)
+			claimB.UID, claimB.Name = "claim-b-uid", "claim-b"
+			_, err = state.Prepare(context.Background(), claimB)
+			require.Error(t, err, "claim A holds the device until its Unprepare succeeds")
+
+			require.NoError(t, state.Unprepare(claimA.UID))
+			_, err = state.Prepare(context.Background(), claimB)
+			require.NoError(t, err)
+		})
+	}
+}
