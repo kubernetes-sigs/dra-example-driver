@@ -88,15 +88,6 @@ type DeviceState struct {
 	coreClient      coreclientset.Interface
 	gpuDeviceStatus bool
 
-	// preparedDevices tracks which claim currently holds each exclusively
-	// allocated device, so a Prepare call for a different claim can be
-	// rejected instead of silently double-booking it. This is in-memory only
-	// -- like all other driver state, it does not survive a restart, and
-	// device names are not persisted in the on-disk checkpoint (see
-	// PreparedClaim). Restart-time recovery of a claim's own devices is
-	// handled separately by restoreClaimFromCheckpoint, which is keyed by
-	// claim UID and never goes through this map.
-	preparedDevices map[string]types.UID
 }
 
 func NewDeviceState(config *Config) (*DeviceState, error) {
@@ -162,7 +153,6 @@ func NewDeviceState(config *Config) (*DeviceState, error) {
 		checkpointEncoder: checkpointEncoder,
 		coreClient:        config.coreclient,
 		gpuDeviceStatus:   config.flags.gpuDeviceStatus,
-		preparedDevices:   make(map[string]types.UID),
 	}
 
 	return state, nil
@@ -187,7 +177,7 @@ func (s *DeviceState) Prepare(ctx context.Context, claim *resourceapi.ResourceCl
 		return restoredDevices, nil
 	}
 
-	if err := s.checkDeviceExclusivity(claim); err != nil {
+	if err := s.checkDeviceExclusivity(checkpoint, claim); err != nil {
 		return nil, err
 	}
 
@@ -196,7 +186,6 @@ func (s *DeviceState) Prepare(ctx context.Context, claim *resourceapi.ResourceCl
 		return nil, fmt.Errorf("prepare failed: %v", err)
 	}
 	s.addClaimToCheckpoint(checkpoint, claim, preparedDevices)
-	s.recordPreparedDevices(claim)
 
 	if err = s.cdi.CreateClaimSpecFile(string(claim.UID), preparedDevices); err != nil {
 		return nil, fmt.Errorf("unable to create CDI spec file for claim: %v", err)
@@ -244,11 +233,6 @@ func (s *DeviceState) Unprepare(claimUID types.UID) error {
 	if err := writeCheckpoint(s.checkpointPath, s.checkpointEncoder, checkpoint); err != nil {
 		return fmt.Errorf("unable to sync to checkpoint: %v", err)
 	}
-
-	// Release the device hold only once Unprepare can no longer fail. If either
-	// step above fails, the claim is still in the checkpoint and the kubelet
-	// will retry, so the device must stay held until then.
-	s.releasePreparedDevices(claimUID)
 
 	return nil
 }
@@ -390,8 +374,11 @@ func (s *DeviceState) computeDeviceConfig(claim *resourceapi.ResourceClaim) (Pre
 // devices for the claim. If any parts of the [PreparedDevices] are
 // non-deterministic or expensive to recompute, then those should also be added
 // to the checkpoint here.
-func (*DeviceState) addClaimToCheckpoint(checkpoint *checkpointapi.Checkpoint, claim *resourceapi.ResourceClaim, _ PreparedDevices) {
-	checkpoint.PreparedClaims = append(checkpoint.PreparedClaims, checkpointapi.PreparedClaim{UID: claim.UID})
+func (s *DeviceState) addClaimToCheckpoint(checkpoint *checkpointapi.Checkpoint, claim *resourceapi.ResourceClaim, _ PreparedDevices) {
+	checkpoint.PreparedClaims = append(checkpoint.PreparedClaims, checkpointapi.PreparedClaim{
+		UID:              claim.UID,
+		ExclusiveDevices: s.exclusiveDeviceNames(claim),
+	})
 }
 
 // removeClaimFromCheckpoint updates the checkpoint to remove all data
@@ -412,37 +399,25 @@ func (s *DeviceState) restoreClaimFromCheckpoint(checkpoint *checkpointapi.Check
 	return nil, nil
 }
 
-// checkDeviceExclusivity returns an error if any device claim was allocated
-// by this driver is already prepared for a different claim. Devices meant to
-// be shared by design -- AdminAccess allocations, and devices themselves
-// marked AllowMultipleAllocations (e.g. consumable-capacity/partitionable
-// devices) -- are excluded, since holding those concurrently is intended
-// behavior, not a conflict.
-func (s *DeviceState) checkDeviceExclusivity(claim *resourceapi.ResourceClaim) error {
+// checkDeviceExclusivity returns an error if any device the claim was
+// allocated by this driver is already held by a different claim recorded in
+// the checkpoint. Devices meant to be shared by design -- AdminAccess
+// allocations, and devices themselves marked AllowMultipleAllocations (e.g.
+// consumable-capacity/partitionable devices) -- are excluded, since holding
+// those concurrently is intended behavior, not a conflict.
+//
+// The checkpoint is on disk and shared by every plugin instance, so this holds
+// across restarts and rolling updates. Claims recorded by an older version of
+// the driver have no ExclusiveDevices and are not protected.
+func (s *DeviceState) checkDeviceExclusivity(checkpoint *checkpointapi.Checkpoint, claim *resourceapi.ResourceClaim) error {
 	for _, name := range s.exclusiveDeviceNames(claim) {
-		if holder, ok := s.preparedDevices[name]; ok && holder != claim.UID {
-			return fmt.Errorf("device %s is already prepared for claim %s", name, holder)
+		for _, prepared := range checkpoint.PreparedClaims {
+			if prepared.UID != claim.UID && slices.Contains(prepared.ExclusiveDevices, name) {
+				return fmt.Errorf("device %s is already prepared for claim %s", name, prepared.UID)
+			}
 		}
 	}
 	return nil
-}
-
-// recordPreparedDevices records that claim now holds each of its exclusively
-// allocated devices, for future checkDeviceExclusivity calls.
-func (s *DeviceState) recordPreparedDevices(claim *resourceapi.ResourceClaim) {
-	for _, name := range s.exclusiveDeviceNames(claim) {
-		s.preparedDevices[name] = claim.UID
-	}
-}
-
-// releasePreparedDevices removes claimUID's hold on any devices it was
-// tracked as holding.
-func (s *DeviceState) releasePreparedDevices(claimUID types.UID) {
-	for name, holder := range s.preparedDevices {
-		if holder == claimUID {
-			delete(s.preparedDevices, name)
-		}
-	}
 }
 
 // exclusiveDeviceNames returns the names of the devices claim was allocated

@@ -749,3 +749,28 @@ func TestUnprepareFailureKeepsDeviceHeld(t *testing.T) {
 		})
 	}
 }
+
+func TestPrepareRejectsConflictingClaimFromNewInstance(t *testing.T) {
+	const (
+		nodeName   = "test-node"
+		driverName = "cpu.example.com"
+	)
+	root := t.TempDir()
+	old := newTestCPUDeviceState(t, root, nodeName, driverName)
+	makeExclusive(old, "numa-0")
+
+	claimA := testCPUClaim(driverName, nodeName)
+	claimA.UID, claimA.Name = "claim-a-uid", "claim-a"
+	_, err := old.Prepare(context.Background(), claimA)
+	require.NoError(t, err)
+
+	// A new instance on the same plugin directory, as after a restart or
+	// during a rolling update.
+	updated := newTestCPUDeviceState(t, root, nodeName, driverName)
+	makeExclusive(updated, "numa-0")
+
+	claimB := testCPUClaim(driverName, nodeName)
+	claimB.UID, claimB.Name = "claim-b-uid", "claim-b"
+	_, err = updated.Prepare(context.Background(), claimB)
+	require.Error(t, err, "claim A is still in the checkpoint")
+}
