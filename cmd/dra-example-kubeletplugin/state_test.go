@@ -40,6 +40,7 @@ import (
 	cdispec "tags.cncf.io/container-device-interface/specs-go"
 
 	"sigs.k8s.io/dra-example-driver/internal/profiles/cpu"
+	"sigs.k8s.io/dra-example-driver/internal/profiles/gpu"
 )
 
 var (
@@ -245,6 +246,97 @@ func TestComputeDeviceConfigSharedDeviceContainerEdits(t *testing.T) {
 	}
 	assert.Equal(t, "1", consumedByShare["share-0"], "share-0 should keep its own consumed CPU edit")
 	assert.Equal(t, "3", consumedByShare["share-1"], "share-1 should keep its own consumed CPU edit")
+}
+
+// TestComputeDeviceConfigRequests verifies which allocation results a claim
+// config applies to, including subrequests of a firstAvailable request.
+func TestComputeDeviceConfigRequests(t *testing.T) {
+	const (
+		nodeName   = "test-node"
+		driverName = "gpu.example.com"
+	)
+
+	state, err := NewDeviceState(&Config{
+		flags: &Flags{
+			cdiRoot:    t.TempDir(),
+			driverName: driverName,
+			profile:    gpu.ProfileName,
+			nodeName:   nodeName,
+		},
+		profile: gpu.NewProfile(nodeName, 1, 0, false, false, false, false, nil),
+	})
+	require.NoError(t, err)
+
+	tests := map[string]struct {
+		configRequests   []string
+		resultRequest    string
+		expectedInterval string
+	}{
+		"same request": {
+			configRequests:   []string{"gpu"},
+			resultRequest:    "gpu",
+			expectedInterval: "Long",
+		},
+		"main request applies to subrequest": {
+			configRequests:   []string{"gpu"},
+			resultRequest:    "gpu/big",
+			expectedInterval: "Long",
+		},
+		"same subrequest": {
+			configRequests:   []string{"gpu/big"},
+			resultRequest:    "gpu/big",
+			expectedInterval: "Long",
+		},
+		"different subrequest": {
+			configRequests:   []string{"gpu/small"},
+			resultRequest:    "gpu/big",
+			expectedInterval: "Default",
+		},
+		"different main request": {
+			configRequests:   []string{"other"},
+			resultRequest:    "gpu/big",
+			expectedInterval: "Default",
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			claim := &resourceapi.ResourceClaim{
+				ObjectMeta: metav1.ObjectMeta{UID: "claim-uid"},
+				Status: resourceapi.ResourceClaimStatus{
+					Allocation: &resourceapi.AllocationResult{
+						Devices: resourceapi.DeviceAllocationResult{
+							Results: []resourceapi.DeviceRequestAllocationResult{{
+								Request: test.resultRequest,
+								Driver:  driverName,
+								Pool:    nodeName,
+								Device:  "gpu-0",
+							}},
+							Config: []resourceapi.DeviceAllocationConfiguration{{
+								Source:   resourceapi.AllocationConfigSourceClaim,
+								Requests: test.configRequests,
+								DeviceConfiguration: resourceapi.DeviceConfiguration{
+									Opaque: &resourceapi.OpaqueDeviceConfiguration{
+										Driver: driverName,
+										Parameters: runtime.RawExtension{Raw: []byte(`{
+											"apiVersion": "gpu.resource.example.com/v1alpha1",
+											"kind": "GpuConfig",
+											"sharing": {"strategy": "TimeSlicing", "timeSlicingConfig": {"interval": "Long"}}
+										}`)},
+									},
+								},
+							}},
+						},
+					},
+				},
+			}
+
+			prepared, err := state.computeDeviceConfig(claim)
+			require.NoError(t, err)
+			require.Len(t, prepared, 1)
+			assert.Contains(t, prepared[0].ContainerEdits.Env, "GPU_DEVICE_0_TIMESLICE_INTERVAL="+test.expectedInterval)
+		})
+	}
 }
 
 func TestPreparePerDeviceAdminAccess(t *testing.T) {
