@@ -108,6 +108,18 @@ Create the name of the service account to use for the webhook
 {{- end }}
 
 {{/*
+Create the name of the service account to use for the controller
+*/}}
+{{- define "dra-example-driver.controllerServiceAccountName" -}}
+{{- $name := printf "%s-controller-service-account" (include "dra-example-driver.fullname" .) }}
+{{- if .Values.controller.serviceAccount.create }}
+{{- default $name .Values.controller.serviceAccount.name }}
+{{- else }}
+{{- default "default" .Values.controller.serviceAccount.name }}
+{{- end }}
+{{- end }}
+
+{{/*
 Get the latest available resource.k8s.io API version
 Returns the highest available version or empty string if none found
 */}}

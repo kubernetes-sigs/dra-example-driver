@@ -103,6 +103,102 @@ func TestDeviceHealthPodWatchRBAC(t *testing.T) {
 	}
 }
 
+// TestControllerRBAC checks that the controller runs under its own
+// ServiceAccount and may write status.devices for claims allocated on any
+// node, while the kubelet plugin keeps only node-scoped "associated-node"
+// access.
+func TestControllerRBAC(t *testing.T) {
+	chart, err := loader.Load("../../deployments/helm/dra-example-driver")
+	require.NoError(t, err)
+
+	render := func(t *testing.T, overrides map[string]any) map[string]string {
+		t.Helper()
+		values, err := chartutil.ToRenderValues(chart, overrides, common.ReleaseOptions{
+			Name: "test", Namespace: "driver-test", IsInstall: true,
+		}, common.DefaultCapabilities)
+		require.NoError(t, err)
+		rendered, err := engine.Render(chart, values)
+		require.NoError(t, err)
+		return rendered
+	}
+
+	rbacPath := "dra-example-driver/templates/controller-rbac.yaml"
+	deployPath := "dra-example-driver/templates/controller-deployment.yaml"
+
+	t.Run("disabled", func(t *testing.T) {
+		rendered := render(t, nil)
+		assert.Empty(t, strings.TrimSpace(rendered[rbacPath]))
+		assert.Empty(t, strings.TrimSpace(rendered[deployPath]))
+	})
+
+	t.Run("enabled", func(t *testing.T) {
+		rendered := render(t, map[string]any{
+			"controller": map[string]any{"plugins": []any{"BindingConditions"}},
+		})
+
+		var deploy appsv1.Deployment
+		require.NoError(t, yaml.Unmarshal([]byte(rendered[deployPath]), &deploy))
+		saName := deploy.Spec.Template.Spec.ServiceAccountName
+		assert.Equal(t, "test-dra-example-driver-controller-service-account", saName)
+
+		docs := strings.Split(rendered[rbacPath], "\n---\n")
+		require.Len(t, docs, 3)
+
+		var sa corev1.ServiceAccount
+		require.NoError(t, yaml.Unmarshal([]byte(docs[0]), &sa))
+		assert.Equal(t, "ServiceAccount", sa.Kind)
+		assert.Equal(t, saName, sa.Name)
+		assert.Equal(t, "driver-test", sa.Namespace)
+
+		var role rbacv1.ClusterRole
+		require.NoError(t, yaml.Unmarshal([]byte(docs[1]), &role))
+		assert.Equal(t, "ClusterRole", role.Kind)
+		assert.Contains(t, role.Rules, rbacv1.PolicyRule{
+			APIGroups:     []string{"resource.k8s.io"},
+			Resources:     []string{"resourceclaims/driver"},
+			Verbs:         []string{"arbitrary-node:update", "arbitrary-node:patch"},
+			ResourceNames: []string{"gpu.example.com"},
+		})
+
+		var binding rbacv1.ClusterRoleBinding
+		require.NoError(t, yaml.Unmarshal([]byte(docs[2]), &binding))
+		assert.Equal(t, rbacv1.RoleRef{
+			APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: role.Name,
+		}, binding.RoleRef)
+		assert.Equal(t, []rbacv1.Subject{{
+			Kind: "ServiceAccount", Name: saName, Namespace: "driver-test",
+		}}, binding.Subjects)
+
+		// The kubelet plugin's role must not gain cross-node access.
+		var pluginRole rbacv1.ClusterRole
+		require.NoError(t, yaml.Unmarshal([]byte(rendered["dra-example-driver/templates/clusterrole.yaml"]), &pluginRole))
+		for _, rule := range pluginRole.Rules {
+			for _, verb := range rule.Verbs {
+				assert.NotContains(t, verb, "arbitrary-node:")
+			}
+		}
+	})
+
+	t.Run("existing service account", func(t *testing.T) {
+		rendered := render(t, map[string]any{
+			"controller": map[string]any{
+				"plugins":        []any{"BindingConditions"},
+				"serviceAccount": map[string]any{"create": false, "name": "my-controller"},
+			},
+		})
+		var deploy appsv1.Deployment
+		require.NoError(t, yaml.Unmarshal([]byte(rendered[deployPath]), &deploy))
+		assert.Equal(t, "my-controller", deploy.Spec.Template.Spec.ServiceAccountName)
+		docs := strings.Split(rendered[rbacPath], "\n---\n")
+		require.Len(t, docs, 2, "no ServiceAccount should be created")
+		var binding rbacv1.ClusterRoleBinding
+		require.NoError(t, yaml.Unmarshal([]byte(docs[1]), &binding))
+		assert.Equal(t, []rbacv1.Subject{{
+			Kind: "ServiceAccount", Name: "my-controller", Namespace: "driver-test",
+		}}, binding.Subjects)
+	})
+}
+
 // pluginContainerEnv returns the literal env vars of the "plugin" container in
 // the rendered DaemonSet, keyed by name.
 func pluginContainerEnv(t *testing.T, ds appsv1.DaemonSet) map[string]string {
