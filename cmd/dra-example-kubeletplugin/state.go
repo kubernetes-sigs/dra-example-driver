@@ -87,7 +87,6 @@ type DeviceState struct {
 
 	coreClient      coreclientset.Interface
 	gpuDeviceStatus bool
-
 }
 
 func NewDeviceState(config *Config) (*DeviceState, error) {
