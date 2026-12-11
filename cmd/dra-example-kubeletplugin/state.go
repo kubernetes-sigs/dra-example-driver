@@ -33,6 +33,7 @@ import (
 	coreclientset "k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/util/retry"
 	draclient "k8s.io/dynamic-resource-allocation/client"
+	"k8s.io/dynamic-resource-allocation/resourceclaim"
 	"k8s.io/dynamic-resource-allocation/resourceslice"
 
 	"k8s.io/klog/v2"
@@ -317,7 +318,10 @@ func (s *DeviceState) computeDeviceConfig(claim *resourceapi.ResourceClaim) (Pre
 		}
 
 		for _, c := range slices.Backward(configs) {
-			if len(c.Requests) == 0 || slices.Contains(c.Requests, result.Request) {
+			// A config for a main request also applies to all of its subrequests.
+			if len(c.Requests) == 0 ||
+				slices.Contains(c.Requests, result.Request) ||
+				slices.Contains(c.Requests, resourceclaim.BaseRequestRef(result.Request)) {
 				configResultsMap[c.Config] = append(configResultsMap[c.Config], &result)
 				break
 			}
