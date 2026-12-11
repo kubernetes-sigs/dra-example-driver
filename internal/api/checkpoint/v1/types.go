@@ -40,4 +40,12 @@ type Checkpoint struct {
 
 type PreparedClaim struct {
 	UID types.UID `json:"uid,omitempty"`
+
+	// ExclusiveDevices lists the devices this claim holds exclusively, i.e.
+	// excluding AdminAccess allocations and devices that allow multiple
+	// allocations. Prepare uses it to reject a different claim for the same
+	// device, including after a restart or when another plugin instance
+	// prepared the claim. Claims recorded by an older version of the driver
+	// have none.
+	ExclusiveDevices []string `json:"exclusiveDevices,omitempty"`
 }

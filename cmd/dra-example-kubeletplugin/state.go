@@ -177,6 +177,10 @@ func (s *DeviceState) Prepare(ctx context.Context, claim *resourceapi.ResourceCl
 		return restoredDevices, nil
 	}
 
+	if err := s.checkDeviceExclusivity(checkpoint, claim); err != nil {
+		return nil, err
+	}
+
 	preparedDevices, err := s.prepareDevices(ctx, claim)
 	if err != nil {
 		return nil, fmt.Errorf("prepare failed: %v", err)
@@ -373,8 +377,11 @@ func (s *DeviceState) computeDeviceConfig(claim *resourceapi.ResourceClaim) (Pre
 // devices for the claim. If any parts of the [PreparedDevices] are
 // non-deterministic or expensive to recompute, then those should also be added
 // to the checkpoint here.
-func (*DeviceState) addClaimToCheckpoint(checkpoint *checkpointapi.Checkpoint, claim *resourceapi.ResourceClaim, _ PreparedDevices) {
-	checkpoint.PreparedClaims = append(checkpoint.PreparedClaims, checkpointapi.PreparedClaim{UID: claim.UID})
+func (s *DeviceState) addClaimToCheckpoint(checkpoint *checkpointapi.Checkpoint, claim *resourceapi.ResourceClaim, _ PreparedDevices) {
+	checkpoint.PreparedClaims = append(checkpoint.PreparedClaims, checkpointapi.PreparedClaim{
+		UID:              claim.UID,
+		ExclusiveDevices: s.exclusiveDeviceNames(claim),
+	})
 }
 
 // removeClaimFromCheckpoint updates the checkpoint to remove all data
@@ -393,6 +400,51 @@ func (s *DeviceState) restoreClaimFromCheckpoint(checkpoint *checkpointapi.Check
 		return s.computeDeviceConfig(claim)
 	}
 	return nil, nil
+}
+
+// checkDeviceExclusivity returns an error if any device the claim was
+// allocated by this driver is already held by a different claim recorded in
+// the checkpoint. Devices meant to be shared by design -- AdminAccess
+// allocations, and devices themselves marked AllowMultipleAllocations (e.g.
+// consumable-capacity/partitionable devices) -- are excluded, since holding
+// those concurrently is intended behavior, not a conflict.
+//
+// The checkpoint is on disk and shared by every plugin instance, so this holds
+// across restarts and rolling updates. Claims recorded by an older version of
+// the driver have no ExclusiveDevices and are not protected.
+func (s *DeviceState) checkDeviceExclusivity(checkpoint *checkpointapi.Checkpoint, claim *resourceapi.ResourceClaim) error {
+	for _, name := range s.exclusiveDeviceNames(claim) {
+		for _, prepared := range checkpoint.PreparedClaims {
+			if prepared.UID != claim.UID && slices.Contains(prepared.ExclusiveDevices, name) {
+				return fmt.Errorf("device %s is already prepared for claim %s", name, prepared.UID)
+			}
+		}
+	}
+	return nil
+}
+
+// exclusiveDeviceNames returns the names of the devices claim was allocated
+// by this driver that are expected to be held exclusively -- i.e. excluding
+// AdminAccess allocations and devices that allow multiple concurrent
+// allocations, both of which are designed to be shared.
+func (s *DeviceState) exclusiveDeviceNames(claim *resourceapi.ResourceClaim) []string {
+	if claim == nil || claim.Status.Allocation == nil {
+		return nil
+	}
+	var names []string
+	for _, result := range claim.Status.Allocation.Devices.Results {
+		if result.Driver != s.driverName {
+			continue
+		}
+		if result.AdminAccess != nil && *result.AdminAccess {
+			continue
+		}
+		if device, ok := s.allocatable[result.Device]; ok && device.AllowMultipleAllocations != nil && *device.AllowMultipleAllocations {
+			continue
+		}
+		names = append(names, result.Device)
+	}
+	return names
 }
 
 func checkpointSerializer() (runtime.Decoder, runtime.Encoder, error) {
