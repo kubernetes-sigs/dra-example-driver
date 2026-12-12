@@ -46,7 +46,13 @@ func StartServer(ctx context.Context, port int) (*Server, error) {
 
 	addr := net.JoinHostPort("", strconv.Itoa(port))
 	mux := http.NewServeMux()
-	mux.Handle("/metrics", legacyregistry.HandlerWithReset())
+	// Use the plain handler rather than HandlerWithReset: the endpoint is
+	// unauthenticated, and HandlerWithReset wipes every registered metric
+	// (including the zero-valued series from initDriverMetricSeries) on any
+	// DELETE request. The GET pattern also serves HEAD; any other method gets
+	// 405 Method Not Allowed, so a client that still sends DELETE to reset
+	// sees that the reset is gone instead of a 200.
+	mux.Handle("GET /metrics", legacyregistry.Handler())
 
 	listener, err := net.Listen("tcp", addr)
 	if err != nil {
