@@ -132,6 +132,17 @@ controller:
   # When non-empty, the controller Deployment is created.
   # Available plugins: ["BindingConditions"]
   plugins: []
+  # The controller runs as a Deployment that can land on any node, so it gets
+  # its own ServiceAccount and RBAC rather than sharing the kubelet plugin's
+  # node-scoped permissions.
+  serviceAccount:
+    # Specifies whether a service account should be created
+    create: true
+    # Annotations to add to the service account
+    annotations: {}
+    # The name of the service account to use.
+    # If not set and create is true, a name is generated using the fullname template
+    name: ""
 
 webhook:
   enabled: false

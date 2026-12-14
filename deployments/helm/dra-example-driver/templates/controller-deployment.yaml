@@ -24,7 +24,7 @@ spec:
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      serviceAccountName: {{ include "dra-example-driver.serviceAccountName" . }}
+      serviceAccountName: {{ include "dra-example-driver.controllerServiceAccountName" . }}
       containers:
       - name: controller
         image: {{ include "dra-example-driver.fullimage" . }}
