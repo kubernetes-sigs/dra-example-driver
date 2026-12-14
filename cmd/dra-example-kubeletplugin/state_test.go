@@ -239,14 +239,87 @@ func TestComputeDeviceConfigSharedDeviceContainerEdits(t *testing.T) {
 		require.NotNil(t, device.ShareID)
 		require.NotNil(t, device.ContainerEdits)
 		require.NotNil(t, device.ContainerEdits.ContainerEdits)
+		prefix := "CPU_DEVICE_0_SHARE_" + strings.ToUpper(strings.ReplaceAll(string(*device.ShareID), "-", "_")) + "_CONSUMED_CPU="
 		for _, env := range device.ContainerEdits.Env {
-			if consumed, ok := strings.CutPrefix(env, "CPU_DEVICE_0_CONSUMED_CPU="); ok {
+			if consumed, ok := strings.CutPrefix(env, prefix); ok {
 				consumedByShare[*device.ShareID] = consumed
 			}
 		}
 	}
 	assert.Equal(t, "1", consumedByShare["share-0"], "share-0 should keep its own consumed CPU edit")
 	assert.Equal(t, "3", consumedByShare["share-1"], "share-1 should keep its own consumed CPU edit")
+}
+
+// TestPrepareSharedCPUSharesKeepDistinctEnvInContainer prepares one claim
+// whose two requests were both allocated a share of numa-0, injects the
+// resulting CDI devices into an OCI spec the way a container runtime does,
+// and checks that the container still sees the consumed CPU of each share.
+func TestPrepareSharedCPUSharesKeepDistinctEnvInContainer(t *testing.T) {
+	const (
+		nodeName   = "test-node"
+		driverName = "cpu.example.com"
+	)
+	root := t.TempDir()
+	flags := &Flags{
+		cdiRoot:                     root,
+		driverName:                  driverName,
+		profile:                     "cpu",
+		nodeName:                    nodeName,
+		cpuNUMANodes:                1,
+		cpusPerNUMANode:             4,
+		kubeletPluginsDirectoryPath: root,
+	}
+	require.NoError(t, os.MkdirAll(filepath.Join(root, driverName), 0750))
+	state, err := NewDeviceState(&Config{
+		flags:   flags,
+		profile: cpu.NewProfile(nodeName, driverName, flags.cpuNUMANodes, flags.cpusPerNUMANode),
+	})
+	require.NoError(t, err)
+
+	capacityKey := resourceapi.QualifiedName(driverName + "/cpu")
+	share := func(request string, shareID types.UID, consumed string) resourceapi.DeviceRequestAllocationResult {
+		return resourceapi.DeviceRequestAllocationResult{
+			Request: request,
+			Driver:  driverName,
+			Pool:    nodeName,
+			Device:  "numa-0",
+			ShareID: ptr.To(shareID),
+			ConsumedCapacity: map[resourceapi.QualifiedName]resource.Quantity{
+				capacityKey: resource.MustParse(consumed),
+			},
+		}
+	}
+	claim := &resourceapi.ResourceClaim{
+		ObjectMeta: metav1.ObjectMeta{UID: "claim-uid", Name: "claim", Namespace: "default"},
+		Status: resourceapi.ResourceClaimStatus{
+			Allocation: &resourceapi.AllocationResult{
+				Devices: resourceapi.DeviceAllocationResult{Results: []resourceapi.DeviceRequestAllocationResult{
+					share("cpu0", "11111111-1111-1111-1111-111111111111", "1"),
+					share("cpu1", "22222222-2222-2222-2222-222222222222", "3"),
+				}},
+			},
+		},
+	}
+
+	prepared, err := state.Prepare(t.Context(), claim)
+	require.NoError(t, err)
+	require.Len(t, prepared, 2)
+
+	var cdiDeviceIDs []string
+	for _, device := range prepared {
+		cdiDeviceIDs = append(cdiDeviceIDs, device.CdiDeviceIds...)
+	}
+	cache, err := cdiapi.NewCache(cdiapi.WithSpecDirs(root), cdiapi.WithAutoRefresh(false))
+	require.NoError(t, err)
+	ociSpec := &oci.Spec{Process: &oci.Process{}}
+	_, err = cache.InjectDevices(ociSpec, cdiDeviceIDs...)
+	require.NoError(t, err)
+
+	env := ociSpec.Process.Env
+	assert.Contains(t, env, "CPU_DEVICE_0_SHARE_11111111_1111_1111_1111_111111111111=numa-0")
+	assert.Contains(t, env, "CPU_DEVICE_0_SHARE_11111111_1111_1111_1111_111111111111_CONSUMED_CPU=1")
+	assert.Contains(t, env, "CPU_DEVICE_0_SHARE_22222222_2222_2222_2222_222222222222=numa-0")
+	assert.Contains(t, env, "CPU_DEVICE_0_SHARE_22222222_2222_2222_2222_222222222222_CONSUMED_CPU=3")
 }
 
 // TestPrepareSharedGPUSharesKeepDistinctEnvInContainer prepares one claim

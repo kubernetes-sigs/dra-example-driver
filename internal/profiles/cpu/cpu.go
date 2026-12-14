@@ -19,6 +19,7 @@ package cpu
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
@@ -121,8 +122,7 @@ func (p Profile) ApplyConfig(config runtime.Object, results []*resourceapi.Devic
 	capacityKey := p.CapacityKey()
 	edits := make(profiles.PerDeviceCDIContainerEdits, len(results))
 	for _, result := range results {
-		// Device names are "numa-<index>"; trim the prefix for the env var.
-		envID := result.Device[len("numa-"):]
+		envID := envVarID(result)
 		envs := []string{
 			fmt.Sprintf("CPU_DEVICE_%s=%s", envID, result.Device),
 		}
@@ -138,4 +138,23 @@ func (p Profile) ApplyConfig(config runtime.Object, results []*resourceapi.Devic
 		}}
 	}
 	return edits, nil
+}
+
+func envVarSafeID(id string) string {
+	return strings.ToUpper(strings.ReplaceAll(id, "-", "_"))
+}
+
+// envVarID returns the <ID> used in the CPU_DEVICE_<ID>* environment variables
+// for an allocation result. NUMA devices allow multiple allocations, so several
+// shares of one device can be visible in the same container, either from one
+// claim with several requests or from several claims. A share's variables carry
+// its ShareID; otherwise the shares would set the same variable names and the
+// container would only see the values of whichever share was applied last.
+func envVarID(result *resourceapi.DeviceRequestAllocationResult) string {
+	// Device names are "numa-<index>"; trim the prefix for the env var.
+	id := envVarSafeID(strings.TrimPrefix(result.Device, "numa-"))
+	if result.ShareID != nil {
+		id += "_SHARE_" + envVarSafeID(string(*result.ShareID))
+	}
+	return id
 }
