@@ -18,6 +18,7 @@ package net
 
 import (
 	"fmt"
+	"strings"
 
 	resourceapi "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -175,20 +176,21 @@ func applyNetConfig(config *configapi.NetConfig, results []*resourceapi.DeviceRe
 	for _, result := range results {
 		shareId := (*string)(result.ShareID)
 		deviceId := helpers.GetCDIDeviceID(result.Device, shareId)
+		envID := envVarID(result)
 		envs := []string{}
 		if config.BandwidthBurst != nil {
 			if config.BandwidthBurst.IngressBurst > 0 {
-				envs = append(envs, fmt.Sprintf("NET_DEVICE_%s_INGRESS_BURST=%d", result.Device[4:], config.BandwidthBurst.IngressBurst))
+				envs = append(envs, fmt.Sprintf("NET_DEVICE_%s_INGRESS_BURST=%d", envID, config.BandwidthBurst.IngressBurst))
 			}
 			if config.BandwidthBurst.EgressBurst > 0 {
-				envs = append(envs, fmt.Sprintf("NET_DEVICE_%s_EGRESS_BURST=%d", result.Device[4:], config.BandwidthBurst.EgressBurst))
+				envs = append(envs, fmt.Sprintf("NET_DEVICE_%s_EGRESS_BURST=%d", envID, config.BandwidthBurst.EgressBurst))
 			}
 		}
 		if ingressRate, found := result.ConsumedCapacity["ingressBandwidth"]; found {
-			envs = append(envs, fmt.Sprintf("NET_DEVICE_%s_INGRESS_RATE=%d", result.Device[4:], ingressRate.AsDec()))
+			envs = append(envs, fmt.Sprintf("NET_DEVICE_%s_INGRESS_RATE=%d", envID, ingressRate.AsDec()))
 		}
 		if egressRate, found := result.ConsumedCapacity["egressBandwidth"]; found {
-			envs = append(envs, fmt.Sprintf("NET_DEVICE_%s_EGRESS_RATE=%d", result.Device[4:], egressRate.AsDec()))
+			envs = append(envs, fmt.Sprintf("NET_DEVICE_%s_EGRESS_RATE=%d", envID, egressRate.AsDec()))
 		}
 
 		edits := &cdispec.ContainerEdits{
@@ -199,4 +201,23 @@ func applyNetConfig(config *configapi.NetConfig, results []*resourceapi.DeviceRe
 	}
 
 	return perDeviceEdits, nil
+}
+
+func envVarSafeID(id string) string {
+	return strings.ToUpper(strings.ReplaceAll(id, "-", "_"))
+}
+
+// envVarID returns the <ID> used in the NET_DEVICE_<ID>* environment variables
+// for an allocation result. NICs allow multiple allocations, so several shares
+// of one NIC can be visible in the same container, either from one claim with
+// several requests or from several claims. A share's variables carry its
+// ShareID; otherwise the shares would set the same variable names and the
+// container would only see the values of whichever share was applied last.
+func envVarID(result *resourceapi.DeviceRequestAllocationResult) string {
+	// Device names are "nic-<index>"; trim the prefix for the env var.
+	id := envVarSafeID(strings.TrimPrefix(result.Device, "nic-"))
+	if result.ShareID != nil {
+		id += "_SHARE_" + envVarSafeID(string(*result.ShareID))
+	}
+	return id
 }
