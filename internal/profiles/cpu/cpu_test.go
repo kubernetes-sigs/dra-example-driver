@@ -25,6 +25,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 )
 
 func TestNewProfile(t *testing.T) {
@@ -90,5 +92,35 @@ func TestApplyConfig(t *testing.T) {
 	assert.ElementsMatch(t,
 		[]string{"CPU_DEVICE_0=numa-0", "CPU_DEVICE_0_CONSUMED_CPU=2"},
 		edits["numa-0"].Env,
+	)
+}
+
+func TestApplyConfigSharedDevice(t *testing.T) {
+	profile := NewProfile("test-node", "cpu.example.com", 1, 4)
+	share := func(shareID types.UID, consumed string) *resourceapi.DeviceRequestAllocationResult {
+		return &resourceapi.DeviceRequestAllocationResult{
+			Device:  "numa-0",
+			ShareID: ptr.To(shareID),
+			ConsumedCapacity: map[resourceapi.QualifiedName]resource.Quantity{
+				profile.CapacityKey(): resource.MustParse(consumed),
+			},
+		}
+	}
+	results := []*resourceapi.DeviceRequestAllocationResult{
+		share("1a2b-3c", "1"),
+		share("4d5e-6f", "3"),
+	}
+
+	edits, err := profile.ApplyConfig(nil, results)
+	require.NoError(t, err)
+	require.Contains(t, edits, "numa-0-1a2b-3c")
+	require.Contains(t, edits, "numa-0-4d5e-6f")
+	assert.ElementsMatch(t,
+		[]string{"CPU_DEVICE_0_SHARE_1A2B_3C=numa-0", "CPU_DEVICE_0_SHARE_1A2B_3C_CONSUMED_CPU=1"},
+		edits["numa-0-1a2b-3c"].Env,
+	)
+	assert.ElementsMatch(t,
+		[]string{"CPU_DEVICE_0_SHARE_4D5E_6F=numa-0", "CPU_DEVICE_0_SHARE_4D5E_6F_CONSUMED_CPU=3"},
+		edits["numa-0-4d5e-6f"].Env,
 	)
 }
