@@ -47,8 +47,9 @@ fi
 : ${KIND_K8S_REPO:="https://github.com/kubernetes/kubernetes.git"}
 
 # The kubernetes tag to build the kind cluster from
-# From ${KIND_K8S_REPO}/tags
-: ${KIND_K8S_TAG:="v1.37.0"}
+# From ${KIND_K8S_REPO}/tags. The sriov profile needs DRASharedConsumableCapacity,
+# which is only available in kubernetes >= 1.38.
+: ${KIND_K8S_TAG:="v1.38.0-rc.1"}
 
 # The name of the kind cluster to create
 : ${KIND_CLUSTER_NAME:="${DRIVER_NAME}-cluster"}

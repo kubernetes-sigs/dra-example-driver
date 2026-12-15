@@ -37,6 +37,7 @@ import (
 	"sigs.k8s.io/dra-example-driver/internal/profiles/gpu"
 	"sigs.k8s.io/dra-example-driver/internal/profiles/helpers"
 	"sigs.k8s.io/dra-example-driver/internal/profiles/net"
+	"sigs.k8s.io/dra-example-driver/internal/profiles/sriov"
 	"sigs.k8s.io/dra-example-driver/pkg/flags"
 	"sigs.k8s.io/dra-example-driver/pkg/metrics"
 )
@@ -91,6 +92,9 @@ var validProfiles = map[string]func(flags Flags) profiles.Profile{
 	},
 	net.ProfileName: func(flags Flags) profiles.Profile {
 		return net.NewProfile(flags.nodeName, flags.numDevices, flags.netPublishPCIeRoot, helpers.ParsePCIeRoots(flags.pcieRoots))
+	},
+	sriov.ProfileName: func(flags Flags) profiles.Profile {
+		return sriov.NewProfile(flags.nodeName, flags.driverName, flags.numDevices)
 	},
 }
 

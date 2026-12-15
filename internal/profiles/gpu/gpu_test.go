@@ -270,8 +270,8 @@ func TestEnumerateDevices_PartitionableDeviceAttributes(t *testing.T) {
 		// Verify partition gets 1/2 of resources (2 partitions)
 		expectedMemory := resource.MustParse("40Gi") // 80Gi / 2
 		expectedCompute := resource.MustParse("50")  // 100 / 2
-		actualMemory := device.ConsumesCounters[0].Counters["memory"].Value
-		actualCompute := device.ConsumesCounters[0].Counters["compute"].Value
+		actualMemory := *device.ConsumesCounters[0].Counters["memory"].Value
+		actualCompute := *device.ConsumesCounters[0].Counters["compute"].Value
 		assert.Equal(t, expectedMemory.Value(), actualMemory.Value())
 		assert.Equal(t, expectedCompute.Value(), actualCompute.Value())
 	}
@@ -284,8 +284,8 @@ func TestEnumerateDevices_PartitionableDeviceAttributes(t *testing.T) {
 
 	// Full device should consume all resources
 	require.Len(t, fullDevice.ConsumesCounters, 1)
-	assert.Equal(t, resource.MustParse("80Gi"), fullDevice.ConsumesCounters[0].Counters["memory"].Value)
-	assert.Equal(t, resource.MustParse("100"), fullDevice.ConsumesCounters[0].Counters["compute"].Value)
+	assert.Equal(t, resource.MustParse("80Gi"), *fullDevice.ConsumesCounters[0].Counters["memory"].Value)
+	assert.Equal(t, resource.MustParse("100"), *fullDevice.ConsumesCounters[0].Counters["compute"].Value)
 }
 
 func TestEnumerateDevices_AllowMultipleAllocations_AndPartitions(t *testing.T) {
@@ -313,13 +313,16 @@ func TestEnumerateDevices_AllowMultipleAllocations_AndPartitions(t *testing.T) {
 
 		// memory capacity: Value=40Gi, RequestPolicy{Default:40Gi, ValidRange{Min:1Gi,Step:1Gi,Max:40Gi}}
 		memoryCap := device.Capacity[resourceapi.QualifiedName("memory")]
-		assert.Equal(t, resource.MustParse("40Gi"), memoryCap.Value)
+		fortyGi := resource.MustParse("40Gi")
+		// Compare by value: a quantity built via NewQuantity is not
+		// deep-equal to MustParse (cached string differs).
+		assert.Equal(t, fortyGi.Value(), memoryCap.Value.Value())
 		require.NotNil(t, memoryCap.RequestPolicy)
-		assert.Equal(t, resource.MustParse("40Gi"), *memoryCap.RequestPolicy.Default)
+		assert.Equal(t, fortyGi.Value(), memoryCap.RequestPolicy.Default.Value())
 		require.NotNil(t, memoryCap.RequestPolicy.ValidRange)
 		assert.Equal(t, resource.MustParse("1Gi"), *memoryCap.RequestPolicy.ValidRange.Min)
 		assert.Equal(t, resource.MustParse("1Gi"), *memoryCap.RequestPolicy.ValidRange.Step)
-		assert.Equal(t, resource.MustParse("40Gi"), *memoryCap.RequestPolicy.ValidRange.Max)
+		assert.Equal(t, fortyGi.Value(), memoryCap.RequestPolicy.ValidRange.Max.Value())
 
 		// compute capacity: Value=50, RequestPolicy{Default:50, ValidRange{Min:1,Step:1,Max:50}}
 		fifty := resource.MustParse("50")
@@ -628,7 +631,7 @@ func TestEnumerateDevices_PartitionableWithAllowMultipleAllocations_ValidRequest
 					assertValidRequestPolicy(t, device.Name, name, dc)
 				}
 				if _, ok := device.Attributes["full"]; !ok {
-					consumedMemory.Add(device.ConsumesCounters[0].Counters["memory"].Value)
+					consumedMemory.Add(*device.ConsumesCounters[0].Counters["memory"].Value)
 				}
 			}
 			assert.LessOrEqual(t, consumedMemory.Cmp(resource.MustParse("80Gi")), 0, "partitions consume more memory than the GPU has")
@@ -646,7 +649,7 @@ func TestEnumerateDevices_PartitionableWithAllowMultipleAllocations_RoundsMemory
 			continue
 		}
 		memoryCap := device.Capacity["memory"]
-		consumedMemory := device.ConsumesCounters[0].Counters["memory"].Value
+		consumedMemory := *device.ConsumesCounters[0].Counters["memory"].Value
 		computeCap := device.Capacity["compute"]
 		assert.Equal(t, "26Gi", memoryCap.Value.String(), "device %s", device.Name)
 		assert.Equal(t, "26Gi", consumedMemory.String(), "device %s", device.Name)

@@ -1,7 +1,9 @@
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
+# Required with a custom node image: kind otherwise defaults to its bundled
+# kubernetes version, and the older apiserver rejects the feature gates below.
+kubernetesVersion: v1.38.0-rc.1
 featureGates:
-  DynamicResourceAllocation: true
   DRAAdminAccess: true
   DRAWorkloadResourceClaims: true
   GenericWorkload: true
@@ -9,6 +11,8 @@ featureGates:
   DRADeviceBindingConditions: true
   DRANodeAllocatableResources: true
   DRAConsumableCapacity: true
+  DRASharedConsumableCapacity: true
+  DRAPartitionableDevices: true
 runtimeConfig:
   resource.k8s.io/v1beta1: "true"
   scheduling.k8s.io/v1beta1: "true"

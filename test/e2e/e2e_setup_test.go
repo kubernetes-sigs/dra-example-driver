@@ -80,9 +80,14 @@ const defaultCPUDeviceClassName = "cpu.example.com"
 // driver name.
 const defaultNETDeviceClassName = "net.example.com"
 
+// defaultSRIOVDeviceClassName is the driver name baked into demo manifests
+// using the sriov profile; deployManifest substitutes it for the per-test
+// driver name.
+const defaultSRIOVDeviceClassName = "sriov.example.com"
+
 // defaultDeviceClassNames are the driver names baked into demo manifests as
 // placeholders; deployManifest substitutes each for the per-test driver name.
-var defaultDeviceClassNames = []string{defaultGPUDeviceClassName, defaultCPUDeviceClassName, defaultNETDeviceClassName}
+var defaultDeviceClassNames = []string{defaultGPUDeviceClassName, defaultCPUDeviceClassName, defaultNETDeviceClassName, defaultSRIOVDeviceClassName}
 
 // defaultExtendedResourceName is the extended resource name baked into demo
 // manifests; deployManifest substitutes it when ExtendedResourceName is set.
@@ -106,6 +111,11 @@ var (
 
 	// netDeviceRateRegexp matches NET_DEVICE_<N>_{INGRESS,EGRESS}_RATE lines from pod logs.
 	netDeviceRateRegexp = regexp.MustCompile(`(?m)^declare -x NET_DEVICE_(\d+)_(INGRESS|EGRESS)_RATE="(\d+)"$`)
+
+	// sriovDeviceRegexp matches SRIOV_DEVICE_<N>=vf-<N> lines from pod logs.
+	sriovDeviceRegexp = regexp.MustCompile(`(?m)^declare -x SRIOV_DEVICE_(\d+)="(vf-\d+)"$`)
+	// sriovBandwidthRegexp matches SRIOV_DEVICE_<N>_PF_BANDWIDTH=<quantity> lines.
+	sriovBandwidthRegexp = regexp.MustCompile(`(?m)^declare -x SRIOV_DEVICE_(\d+)_PF_BANDWIDTH="(.+)"$`)
 )
 
 func TestE2e(t *testing.T) {
@@ -1228,4 +1238,50 @@ func setDeviceHealthOverride(ctx context.Context, drv installedDriver, nodeName 
 	_, err = clientset.CoreV1().Pods(drv.Namespace).Patch(ctx, pods.Items[0].Name,
 		apitypes.StrategicMergePatchType, patch, metav1.PatchOptions{})
 	Expect(err).NotTo(HaveOccurred(), "failed to annotate driver pod %s/%s", drv.Namespace, pods.Items[0].Name)
+}
+
+// verifySRIOVDeviceAllocation checks that at least one SRIOV_DEVICE_<N> and
+// SRIOV_DEVICE_<N>_PF_BANDWIDTH env var is present in the container logs,
+// confirming that a VF was allocated with shared PF bandwidth.
+func verifySRIOVDeviceAllocation(ctx context.Context, namespace, podName, containerName string) {
+	GinkgoHelper()
+	Eventually(func(g Gomega) {
+		req := clientset.CoreV1().Pods(namespace).GetLogs(podName, &v1.PodLogOptions{
+			Container: containerName,
+		})
+		stream, err := req.Stream(ctx)
+		g.Expect(err).NotTo(HaveOccurred(),
+			"Failed to stream logs for pod %s/%s, container %s", namespace, podName, containerName)
+		defer stream.Close()
+		buf := new(bytes.Buffer)
+		_, err = io.Copy(buf, stream)
+		g.Expect(err).NotTo(HaveOccurred(),
+			"Failed to read logs for pod %s/%s, container %s", namespace, podName, containerName)
+
+		logs := buf.String()
+		deviceMatches := sriovDeviceRegexp.FindAllStringSubmatch(logs, -1)
+		g.Expect(deviceMatches).NotTo(BeEmpty(),
+			"Pod %s/%s container %s: no SRIOV_DEVICE_* env vars found in logs:\n%s",
+			namespace, podName, containerName, logs)
+		bwMatches := sriovBandwidthRegexp.FindAllStringSubmatch(logs, -1)
+		g.Expect(bwMatches).NotTo(BeEmpty(),
+			"Pod %s/%s container %s: no SRIOV_DEVICE_*_PF_BANDWIDTH env vars found in logs:\n%s",
+			namespace, podName, containerName, logs)
+		fmt.Fprintf(GinkgoWriter, "Pod %s/%s container %s: SRIOV device=%v bandwidth=%v\n",
+			namespace, podName, containerName, deviceMatches, bwMatches)
+	}, checkPodLogsTimeout, checkPodLogsInterval).Should(Succeed())
+}
+
+// assertPodPending checks that the specified pod stays in Pending phase for at
+// least the given duration, confirming that the scheduler cannot satisfy it.
+func assertPodPending(ctx context.Context, namespace, podName string) {
+	GinkgoHelper()
+	Consistently(func(g Gomega) {
+		pod, err := clientset.CoreV1().Pods(namespace).Get(ctx, podName, metav1.GetOptions{})
+		g.Expect(err).NotTo(HaveOccurred(),
+			"Failed to get pod %s/%s", namespace, podName)
+		g.Expect(pod.Status.Phase).To(Equal(v1.PodPending),
+			"Pod %s/%s should remain Pending, but is %s",
+			namespace, podName, pod.Status.Phase)
+	}, "10s", "1s").Should(Succeed())
 }
