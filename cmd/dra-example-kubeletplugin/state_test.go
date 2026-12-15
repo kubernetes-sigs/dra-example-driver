@@ -394,6 +394,75 @@ func TestPrepareSharedGPUSharesKeepDistinctEnvInContainer(t *testing.T) {
 	assert.Contains(t, env, "GPU_DEVICE_0_SHARE_22222222_2222_2222_2222_222222222222_COMPUTE=40")
 }
 
+// TestPrepareSharedGPUSharesFromTwoClaimsKeepDistinctClaimEnv prepares two
+// claims that were each allocated a share of gpu-0, injects both claims' CDI
+// devices into one OCI spec the way a container runtime does for a container
+// that references both claims, and checks that the container still sees which
+// claim each share belongs to.
+func TestPrepareSharedGPUSharesFromTwoClaimsKeepDistinctClaimEnv(t *testing.T) {
+	const (
+		nodeName   = "test-node"
+		driverName = "gpu.example.com"
+	)
+	root := t.TempDir()
+	flags := &Flags{
+		cdiRoot:                     root,
+		driverName:                  driverName,
+		profile:                     "gpu",
+		nodeName:                    nodeName,
+		numDevices:                  1,
+		gpuAllowMultipleAllocations: true,
+		kubeletPluginsDirectoryPath: root,
+	}
+	require.NoError(t, os.MkdirAll(filepath.Join(root, driverName), 0750))
+	state, err := NewDeviceState(&Config{
+		flags:   flags,
+		profile: gpu.NewProfile(nodeName, flags.numDevices, 0, false, false, flags.gpuAllowMultipleAllocations, false, nil),
+	})
+	require.NoError(t, err)
+
+	claim := func(uid types.UID, shareID types.UID) *resourceapi.ResourceClaim {
+		return &resourceapi.ResourceClaim{
+			ObjectMeta: metav1.ObjectMeta{UID: uid, Name: string(uid), Namespace: "default"},
+			Status: resourceapi.ResourceClaimStatus{
+				Allocation: &resourceapi.AllocationResult{
+					Devices: resourceapi.DeviceAllocationResult{Results: []resourceapi.DeviceRequestAllocationResult{{
+						Request: "gpu",
+						Driver:  driverName,
+						Pool:    nodeName,
+						Device:  "gpu-0",
+						ShareID: ptr.To(shareID),
+						ConsumedCapacity: map[resourceapi.QualifiedName]resource.Quantity{
+							"memory":  resource.MustParse("16Gi"),
+							"compute": resource.MustParse("20"),
+						},
+					}}},
+				},
+			},
+		}
+	}
+
+	var cdiDeviceIDs []string
+	for _, c := range []*resourceapi.ResourceClaim{
+		claim("claim-a", "11111111-1111-1111-1111-111111111111"),
+		claim("claim-b", "22222222-2222-2222-2222-222222222222"),
+	} {
+		prepared, err := state.Prepare(t.Context(), c)
+		require.NoError(t, err)
+		require.Len(t, prepared, 1)
+		cdiDeviceIDs = append(cdiDeviceIDs, prepared[0].CdiDeviceIds...)
+	}
+	cache, err := cdiapi.NewCache(cdiapi.WithSpecDirs(root), cdiapi.WithAutoRefresh(false))
+	require.NoError(t, err)
+	ociSpec := &oci.Spec{Process: &oci.Process{}}
+	_, err = cache.InjectDevices(ociSpec, cdiDeviceIDs...)
+	require.NoError(t, err)
+
+	env := ociSpec.Process.Env
+	assert.Contains(t, env, "GPU_DEVICE_GPU_0_SHARE_11111111_1111_1111_1111_111111111111_RESOURCE_CLAIM=claim-a")
+	assert.Contains(t, env, "GPU_DEVICE_GPU_0_SHARE_22222222_2222_2222_2222_222222222222_RESOURCE_CLAIM=claim-b")
+}
+
 // TestComputeDeviceConfigRequests verifies which allocation results a claim
 // config applies to, including subrequests of a firstAvailable request.
 func TestComputeDeviceConfigRequests(t *testing.T) {
