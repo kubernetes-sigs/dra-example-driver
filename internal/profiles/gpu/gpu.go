@@ -153,12 +153,12 @@ func (p Profile) EnumerateDevices() (resourceslice.DriverResources, error) {
 					ConsumesCounters: []resourceapi.DeviceCounterConsumption{
 						{
 							CounterSet: counterSetName,
-							Counters: map[string]resourceapi.Counter{
+							Counters: map[string]resourceapi.CounterRequirement{
 								"memory": {
-									Value: partitionMemory,
+									Value: ptr.To(partitionMemory),
 								},
 								"compute": {
-									Value: partitionCompute,
+									Value: ptr.To(partitionCompute),
 								},
 							},
 						},
@@ -182,12 +182,12 @@ func (p Profile) EnumerateDevices() (resourceslice.DriverResources, error) {
 				ConsumesCounters: []resourceapi.DeviceCounterConsumption{
 					{
 						CounterSet: counterSetName,
-						Counters: map[string]resourceapi.Counter{
+						Counters: map[string]resourceapi.CounterRequirement{
 							"memory": {
-								Value: memoryPerGPU,
+								Value: ptr.To(memoryPerGPU),
 							},
 							"compute": {
-								Value: computePerGPU,
+								Value: ptr.To(computePerGPU),
 							},
 						},
 					},

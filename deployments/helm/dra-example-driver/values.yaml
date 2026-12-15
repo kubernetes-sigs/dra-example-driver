@@ -14,6 +14,10 @@ allowDefaultNamespace: false
 #   - "gpu": Node-local devices configurable through opaque config
 #   - "net": Network devices with consumable ingress and egress bandwidth,
 #            where burst rates are configurable via opaque configuration.
+#   - "sriov": SR-IOV NIC with PF-backed shared bandwidth and VF
+#              representations. numDevices controls the number of VFs
+#              advertised; the PF bandwidth pool is shared across all VFs
+#              (DRASharedConsumableCapacity feature).
 deviceProfile: "gpu"
 
 # driverName uniquely identifies the driver within the cluster. When empty, its

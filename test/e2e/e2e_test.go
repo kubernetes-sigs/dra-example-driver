@@ -447,6 +447,29 @@ var _ = Describe("Test GPU allocation", func() {
 		verifyAllocatedResourcesHealth(ctx, namespace, "pod0", "ctr0", corev1.ResourceHealthStatusHealthy)
 	})
 
+	It("should allocate VFs from shared PF bandwidth and block when exhausted", func(ctx SpecContext) {
+		drv := installDriver(ctx, DriverConfig{
+			ExtraValues: map[string]string{
+				"deviceProfile":            "sriov",
+				"kubeletPlugin.numDevices": "4",
+			},
+		})
+		namespace := "sriov-shared-capacity"
+		containerName := "ctr0"
+
+		deployManifest(ctx, namespace, "sriov-shared-capacity.yaml", drv)
+
+		// pod0 and pod1 should schedule and run (50G + 50G = 100G, fully consuming the PF pool)
+		checkPodsReadyAndRunning(ctx, namespace, []string{"pod0", "pod1"})
+
+		for _, podName := range []string{"pod0", "pod1"} {
+			verifySRIOVDeviceAllocation(ctx, namespace, podName, containerName)
+		}
+
+		// pod2 requests 50G but the PF pool is exhausted, so it should stay Pending
+		assertPodPending(ctx, namespace, "pod2")
+	})
+
 	// Webhook tests share one driver pinned to "gpu.example.com" so their
 	// static testdata stays valid; Ordered+Serial avoids concurrent upgrades.
 	Context("Webhooks", Ordered, Serial, func() {

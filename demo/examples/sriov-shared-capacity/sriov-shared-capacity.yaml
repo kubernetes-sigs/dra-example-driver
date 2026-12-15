@@ -1,0 +1,106 @@
+# Example: SR-IOV Shared Consumable Capacity
+#
+# Three pods, one container each.
+# Each pod requests a VF from an SR-IOV NIC and specifies how much PF
+# bandwidth it needs via the DRA shared consumable capacity API. The PF
+# has a total of 100Gbps bandwidth shared across all VFs.
+#
+# With pod0 requesting 50G and pod1 requesting 50G, the full PF bandwidth
+# is consumed. pod2 (requesting 50G) should stay Pending until one of the
+# first two pods is deleted and its bandwidth is released.
+#
+# Expected: pod0 and pod1 each receive SRIOV_DEVICE_*_PF_BANDWIDTH env vars.
+#           pod2 remains Pending until capacity is freed.
+# Check with:
+#   kubectl logs -n sriov-shared-capacity pod0 -c ctr0 | grep SRIOV_DEVICE
+#   kubectl logs -n sriov-shared-capacity pod1 -c ctr0 | grep SRIOV_DEVICE
+#   kubectl get pod -n sriov-shared-capacity pod2
+#
+# Driver requirements:
+#   Profile: sriov
+#   VFs: at least 3
+#
+# Cluster requirements:
+#   Kubernetes with DRASharedConsumableCapacity feature gate enabled
+
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: sriov-shared-capacity
+---
+apiVersion: resource.k8s.io/v1
+kind: ResourceClaimTemplate
+metadata:
+  namespace: sriov-shared-capacity
+  name: vf-50g
+spec:
+  spec:
+    devices:
+      requests:
+      - name: vf
+        exactly:
+          deviceClassName: sriov.example.com
+          capacity:
+            requests:
+              sriov.example.com/bandwidth: "50G"
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  namespace: sriov-shared-capacity
+  name: pod0
+  labels:
+    app: pod
+spec:
+  containers:
+  - name: ctr0
+    image: ubuntu:22.04
+    command: ["bash", "-c"]
+    args: ["export; trap 'exit 0' TERM; sleep 9999 & wait"]
+    resources:
+      claims:
+      - name: vf
+  resourceClaims:
+  - name: vf
+    resourceClaimTemplateName: vf-50g
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  namespace: sriov-shared-capacity
+  name: pod1
+  labels:
+    app: pod
+spec:
+  containers:
+  - name: ctr0
+    image: ubuntu:22.04
+    command: ["bash", "-c"]
+    args: ["export; trap 'exit 0' TERM; sleep 9999 & wait"]
+    resources:
+      claims:
+      - name: vf
+  resourceClaims:
+  - name: vf
+    resourceClaimTemplateName: vf-50g
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  namespace: sriov-shared-capacity
+  name: pod2
+  labels:
+    app: pod
+spec:
+  containers:
+  - name: ctr0
+    image: ubuntu:22.04
+    command: ["bash", "-c"]
+    args: ["export; trap 'exit 0' TERM; sleep 9999 & wait"]
+    resources:
+      claims:
+      - name: vf
+  resourceClaims:
+  - name: vf
+    resourceClaimTemplateName: vf-50g
