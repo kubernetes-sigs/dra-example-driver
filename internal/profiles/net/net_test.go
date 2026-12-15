@@ -17,6 +17,7 @@
 package net
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -317,7 +318,69 @@ func TestApplyConfig_WithShareID(t *testing.T) {
 	// With shareID, the device ID should include the share ID
 	expectedDeviceID := "nic-0-shared-net-1"
 	require.Contains(t, edits, expectedDeviceID)
-	assert.Len(t, edits[expectedDeviceID].Env, 2)
+	assert.ElementsMatch(t, []string{
+		"NET_DEVICE_0_SHARE_SHARED_NET_1_INGRESS_RATE=1000000000",
+		"NET_DEVICE_0_SHARE_SHARED_NET_1_EGRESS_RATE=1000000000",
+	}, edits[expectedDeviceID].Env)
+}
+
+// Two shares of one NIC can be injected into the same container (one claim
+// with two requests, or two claims). The runtime merges the env of all CDI
+// devices by name, so the shares must not set the same variable names.
+func TestApplyConfig_SharesOfOneDeviceKeepDistinctEnv(t *testing.T) {
+	profile := NewProfile("test-node", 1, false, nil)
+	config := &configapi.NetConfig{
+		BandwidthBurst: &configapi.BandwidthBurstEntry{
+			IngressBurst: 10000000,
+			EgressBurst:  5000000,
+		},
+	}
+	results := []*resourceapi.DeviceRequestAllocationResult{
+		{
+			Device:  "nic-0",
+			ShareID: ptr.To(types.UID("0a1b-small")),
+			ConsumedCapacity: map[resourceapi.QualifiedName]resource.Quantity{
+				"ingressBandwidth": resource.MustParse("1G"),
+				"egressBandwidth":  resource.MustParse("500M"),
+			},
+		},
+		{
+			Device:  "nic-0",
+			ShareID: ptr.To(types.UID("0a1b-large")),
+			ConsumedCapacity: map[resourceapi.QualifiedName]resource.Quantity{
+				"ingressBandwidth": resource.MustParse("40G"),
+				"egressBandwidth":  resource.MustParse("20G"),
+			},
+		},
+	}
+
+	edits, err := profile.ApplyConfig(config, results)
+	require.NoError(t, err)
+	require.Len(t, edits, 2)
+
+	// Merge the env of both CDI devices by name, the way a container runtime does.
+	merged := map[string]string{}
+	total := 0
+	for _, deviceID := range []string{"nic-0-0a1b-small", "nic-0-0a1b-large"} {
+		require.Contains(t, edits, deviceID)
+		for _, env := range edits[deviceID].Env {
+			name, value, ok := strings.Cut(env, "=")
+			require.True(t, ok, env)
+			merged[name] = value
+			total++
+		}
+	}
+	assert.Len(t, merged, total, "shares of one NIC set the same env var names")
+	assert.Equal(t, map[string]string{
+		"NET_DEVICE_0_SHARE_0A1B_SMALL_INGRESS_BURST": "10000000",
+		"NET_DEVICE_0_SHARE_0A1B_SMALL_EGRESS_BURST":  "5000000",
+		"NET_DEVICE_0_SHARE_0A1B_SMALL_INGRESS_RATE":  "1000000000",
+		"NET_DEVICE_0_SHARE_0A1B_SMALL_EGRESS_RATE":   "500000000",
+		"NET_DEVICE_0_SHARE_0A1B_LARGE_INGRESS_BURST": "10000000",
+		"NET_DEVICE_0_SHARE_0A1B_LARGE_EGRESS_BURST":  "5000000",
+		"NET_DEVICE_0_SHARE_0A1B_LARGE_INGRESS_RATE":  "40000000000",
+		"NET_DEVICE_0_SHARE_0A1B_LARGE_EGRESS_RATE":   "20000000000",
+	}, merged)
 }
 
 func TestValidate_ValidConfig(t *testing.T) {

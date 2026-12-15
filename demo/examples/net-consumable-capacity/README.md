@@ -93,14 +93,16 @@ kubectl logs -n net-consumable-capacity pod0 -c ctr0 | grep NET_DEVICE
 kubectl logs -n net-consumable-capacity pod1 -c ctr0 | grep NET_DEVICE
 ```
 
-Each container should have `NET_DEVICE_<N>_INGRESS_RATE` and `NET_DEVICE_<N>_EGRESS_RATE` environment variables reflecting the allocated bandwidth in bits per second. For example:
+Each container should have `NET_DEVICE_<N>_SHARE_<SHARE_ID>_INGRESS_RATE` and `NET_DEVICE_<N>_SHARE_<SHARE_ID>_EGRESS_RATE` environment variables reflecting the allocated bandwidth in bits per second. For example:
 
 ```
-declare -x NET_DEVICE_0_INGRESS_RATE="10000000000"
-declare -x NET_DEVICE_0_EGRESS_RATE="5000000000"
+declare -x NET_DEVICE_0_SHARE_<POD0_SHARE_ID>_INGRESS_RATE="10000000000"
+declare -x NET_DEVICE_0_SHARE_<POD0_SHARE_ID>_EGRESS_RATE="5000000000"
 ```
 
 Both pods may reference the same physical NIC index (`0`), confirming that a single device is shared across multiple allocations with individual bandwidth guarantees tracked by the scheduler.
+
+Each share's variables carry its ShareID (uppercased, with `-` replaced by `_`), so several shares of one NIC visible in the same container keep their own values instead of overwriting each other.
 
 ## Cleanup
 

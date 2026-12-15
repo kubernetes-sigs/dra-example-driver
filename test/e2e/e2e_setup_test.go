@@ -104,8 +104,8 @@ var (
 	gpuDeviceRegexp = regexp.MustCompile(`(?m)^declare -x GPU_DEVICE_[A-Z0-9_]+="(gpu-.+)"$`)
 	gpuIDRegexp     = regexp.MustCompile(`^gpu-(.+)$`)
 
-	// netDeviceRateRegexp matches NET_DEVICE_<N>_{INGRESS,EGRESS}_RATE lines from pod logs.
-	netDeviceRateRegexp = regexp.MustCompile(`(?m)^declare -x NET_DEVICE_(\d+)_(INGRESS|EGRESS)_RATE="(\d+)"$`)
+	// netDeviceRateRegexp matches NET_DEVICE_<N>[_SHARE_<SHAREID>]_{INGRESS,EGRESS}_RATE lines from pod logs.
+	netDeviceRateRegexp = regexp.MustCompile(`(?m)^declare -x NET_DEVICE_(\d+)(?:_SHARE_[0-9A-Z_]+)?_(INGRESS|EGRESS)_RATE="(\d+)"$`)
 )
 
 func TestE2e(t *testing.T) {
