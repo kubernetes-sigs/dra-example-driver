@@ -95,6 +95,11 @@ func (cdi *CDIHandler) CreateClaimSpecFile(claimUID string, devices PreparedDevi
 
 	for _, device := range devices {
 		deviceEnvKey := strings.ToUpper(nonWord.ReplaceAllString(device.DeviceName, "_"))
+		// Shares of one device can come from different claims referenced by
+		// the same container, so key the variable by share as well.
+		if device.ShareID != nil {
+			deviceEnvKey += "_SHARE_" + strings.ToUpper(nonWord.ReplaceAllString(string(*device.ShareID), "_"))
+		}
 		claimEdits := cdiapi.ContainerEdits{
 			ContainerEdits: &cdispec.ContainerEdits{
 				Env: []string{
